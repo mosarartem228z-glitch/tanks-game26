@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>8-Bit Tank Battle</title>
+    <style>
+        body {
+            background-color: #0f0f0f;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            margin: 0;
+            padding: 20px;
+        }
+        .header {
+            background: #222;
+            padding: 20px;
+            border-radius: 10px;
+            border-bottom: 4px solid #444;
+            margin-bottom: 20px;
+            width: 800px;
+            box-sizing: border-box;
+            text-align: center;
+        }
+        .header h1 { margin: 0 0 15px 0; color: #ffcc00; text-transform: uppercase; letter-spacing: 2px; text-shadow: 2px 2px #000; }
+        .stats-row {
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            font-size: 20px;
+            font-weight: bold;
+        }
+        .p1-ui { color: #4CAF50; }
+        .p2-ui { color: #F44336; }
+        .score-board {
+            font-size: 24px;
+            background: #000;
+            padding: 5px 20px;
+            border-radius: 5px;
+            color: #fff;
+            border: 1px solid #444;
+        }
+        canvas {
+            background-color: #1a1a1a;
+            border: 5px solid #333;
+            box-shadow: 0 0 30px rgba(0,0,0,1);
+        }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <h1>Tank Battle: 8-Bit Duel</h1>
+        <div class="stats-row">
+            <div class="p1-ui">GREEN: <span id="p1-score">0</span></div>
+            <div class="score-board">SCORE</div>
+            <div class="p2-ui">RED: <span id="p2-score">0</span></div>
+        </div>
+    </div>
+
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+// --- 8-BIT MUSIC ENGINE ---
+let musicStarted = false;
+
+function playNote(freq, startTime, duration, type = 'square', volume = 0.05) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, startTime);
+    gain.gain.setValueAtTime(volume, startTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(startTime);
+    osc.stop(startTime + duration);
+}
+
+function start8BitMusic() {
+    if (musicStarted) return;
+    musicStarted = true;
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+    const tempo = 150; 
+    const step = 60 / tempo;
+    
+    // Простая мелодия
+    const melody = [261.63, 293.66, 311.13, 349.23, 392.00, 311.13, 349.23, 261.63];
+    const bass = [130.81, 130.81, 155.56, 174.61];
+
+    let count = 0;
+    setInterval(() => {
+        const now = audioCtx.currentTime;
+        // Бас каждые 2 шага
+        if (count % 2 === 0) {
+            playNote(bass[(count/2) % bass.length], now, step * 1.5, 'triangle', 0.08);
+        }
+        // Мелодия каждый шаг
+        playNote(melody[count % melody.length], now, step * 0.8, 'square', 0.03);
+        count++;
+    }, step * 1000);
+}
+
+function playShootSound() {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(40, audioCtx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.1);
+}
+
+// --- GAME LOGIC ---
+const TANK_SIZE = 30;
+const BULLET_SIZE = 6;
+const WALL_COLOR = '#555';
+const BLOCK_SIZE = 40;
+
+let scoreP1 = 0;
+let scoreP2 = 0;
+let walls = [];
+
+const keys = {};
+window.addEventListener('keydown', e => {
+    keys[e.code] = true;
+    start8BitMusic(); // Запуск музыки при первом нажатии
+});
+window.addEventListener('keyup', e => keys[e.code] = false);
+
+function generateMap() {
+    walls = [];
+    const wallCount = 12;
+    for (let i = 0; i < wallCount; i++) {
+        let ok = false;
+        while (!ok) {
+            let rx = Math.floor(Math.random() * (canvas.width / BLOCK_SIZE)) * BLOCK_SIZE;
+            let ry = Math.floor(Math.random() * (canvas.height / BLOCK_SIZE)) * BLOCK_SIZE;
+            const tooCloseToP1 = rx < 150 && ry > 200 && ry < 400;
+            const tooCloseToP2 = rx > 600 && ry > 200 && ry < 400;
+            if (!tooCloseToP1 && !tooCloseToP2) {
+                walls.push({x: rx, y: ry, w: BLOCK_SIZE, h: BLOCK_SIZE});
+                ok = true;
+            }
+        }
+    }
+}
+
+class Tank {
+    constructor(x, y, color, controls, startDir) {
+        this.startX = x; this.startY = y;
+        this.x = x; this.y = y;
+        this.w = TANK_SIZE; this.h = TANK_SIZE;
+        this.color = color; this.controls = controls;
+        this.speed = 1.5; this.dir = startDir;
+        this.bullets = []; this.lastShot = 0;
+    }
+
+    reset() {
+        this.x = this.startX;
+        this.y = this.startY;
+        this.bullets = [];
+    }
+
+    draw() {
+        ctx.fillStyle = this.color;
+        ctx.fillRect(this.x, this.y, this.w, this.h);
+        ctx.fillStyle = 'white';
+        let gunX = this.x + this.w/2 + this.dir.x * 15 - 2.5;
+        let gunY = this.y + this.h/2 + this.dir.y * 15 - 2.5;
+        ctx.fillRect(gunX, gunY, 5, 5);
+    }
+
+    update(otherTank) {
+        let mvX = 0, mvY = 0;
+        if (keys[this.controls.up]) mvY--;
+        if (keys[this.controls.down]) mvY++;
+        if (keys[this.controls.left]) mvX--;
+        if (keys[this.controls.right]) mvX++;
+
+        if (mvX !== 0 || mvY !== 0) {
+            const len = Math.sqrt(mvX * mvX + mvY * mvY);
+            const nX = mvX / len; const nY = mvY / len;
+            const dx = nX * this.speed; const dy = nY * this.speed;
+
+            if (!this.checkCollision(this.x + dx, this.y, otherTank)) {
+                this.x = Math.max(0, Math.min(canvas.width - this.w, this.x + dx));
+            }
+            if (!this.checkCollision(this.x, this.y + dy, otherTank)) {
+                this.y = Math.max(0, Math.min(canvas.height - this.h, this.y + dy));
+            }
+            this.dir = { x: nX, y: nY };
+        }
+
+        if (keys[this.controls.shoot] && Date.now() - this.lastShot > 600) {
+            this.bullets.push({
+                x: this.x + this.w/2, y: this.y + this.h/2,
+                dx: this.dir.x * 5, dy: this.dir.y * 5
+            });
+            this.lastShot = Date.now();
+            playShootSound();
+        }
+
+        for (let i = this.bullets.length - 1; i >= 0; i--) {
+            let b = this.bullets[i];
+            b.x += b.dx; b.y += b.dy;
+            let hitWall = false;
+            walls.forEach(w => {
+                if (b.x > w.x && b.x < w.x + w.w && b.y > w.y && b.y < w.y + w.h) hitWall = true;
+            });
+            if (hitWall || b.x < 0 || b.x > canvas.width || b.y < 0 || b.y > canvas.height) {
+                this.bullets.splice(i, 1);
+            }
+        }
+    }
+
+    checkCollision(nx, ny, other) {
+        for (let w of walls) {
+            if (nx < w.x + w.w && nx + this.w > w.x && ny < w.y + w.h && ny + this.h > w.y) return true;
+        }
+        if (nx < other.x + other.w && nx + this.w > other.x && ny < other.y + other.h && ny + this.h > other.y) return true;
+        return false;
+    }
+}
+
+const p1 = new Tank(50, 285, '#4CAF50', {up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', shoot: 'Space'}, {x: 1, y: 0});
+const p2 = new Tank(720, 285, '#F44336', {up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', shoot: 'Enter'}, {x: -1, y: 0});
+
+function resetRound() {
+    p1.reset();
+    p2.reset();
+    generateMap();
+}
+
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = WALL_COLOR;
+    walls.forEach(w => {
+        ctx.fillRect(w.x, w.y, w.w, w.h);
+        ctx.strokeStyle = '#777';
+        ctx.strokeRect(w.x, w.y, w.w, w.h);
+        
+        // Рисуем маленькие заклепки на ящиках для стиля
+        ctx.fillStyle = '#444';
+        ctx.fillRect(w.x+5, w.y+5, 4, 4);
+        ctx.fillRect(w.x+w.w-9, w.y+5, 4, 4);
+        ctx.fillRect(w.x+5, w.y+w.h-9, 4, 4);
+        ctx.fillRect(w.x+w.w-9, w.y+w.h-9, 4, 4);
+        ctx.fillStyle = WALL_COLOR;
+    });
+
+    p1.update(p2);
+    p2.update(p1);
+    p1.draw();
+    p2.draw();
+
+    [p1, p2].forEach(p => {
+        ctx.fillStyle = '#ffff00';
+        p.bullets.forEach((b) => {
+            ctx.beginPath();
+            ctx.arc(b.x, b.y, BULLET_SIZE/2, 0, Math.PI*2);
+            ctx.fill();
+
+            let enemy = (p === p1) ? p2 : p1;
+            if (b.x > enemy.x && b.x < enemy.x + enemy.w && b.y > enemy.y && b.y < enemy.y + enemy.h) {
+                if (p === p1) { scoreP1++; document.getElementById('p1-score').innerText = scoreP1; }
+                else { scoreP2++; document.getElementById('p2-score').innerText = scoreP2; }
+                resetRound();
+            }
+        });
+    });
+
+    requestAnimationFrame(gameLoop);
+}
+
+generateMap();
+gameLoop();
+</script>
+</body>
+</html>
